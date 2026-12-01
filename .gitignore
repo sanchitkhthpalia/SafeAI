@@ -1,0 +1,7 @@
+node_modules/
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.env
+# The take-home brief is the hiring team's text; not republished here.
+brief.md

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Service usage</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+          integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC"
+          crossorigin="anonymous" defer></script>
+  <script src="query.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Service usage</h1>
+    <form id="filters" class="filters" aria-label="Filters">
+      <label>Service
+        <select id="service" name="service">
+          <option value="">All services</option>
+        </select>
+      </label>
+      <label>From <input type="date" id="from" name="from"></label>
+      <label>To <input type="date" id="to" name="to"></label>
+      <button type="button" id="reset">Reset</button>
+    </form>
+  </header>
+
+  <main>
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="alerts" class="alerts" aria-live="polite" hidden></section>
+
+    <section class="kpis" aria-label="Key numbers for the current filter">
+      <div class="kpi">
+        <h2>Error rate</h2>
+        <p class="kpi-value" id="kpi-error">–</p>
+        <p class="kpi-sub" id="kpi-error-sub"></p>
+      </div>
+      <div class="kpi">
+        <h2>Avg p95 latency</h2>
+        <p class="kpi-value" id="kpi-p95">–</p>
+        <p class="kpi-sub" id="kpi-p95-sub"></p>
+      </div>
+      <div class="kpi">
+        <h2>Total cost</h2>
+        <p class="kpi-value" id="kpi-cost">–</p>
+        <p class="kpi-sub" id="kpi-cost-sub"></p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Daily error rate and p95 <span class="muted" id="chart-scope"></span></h2>
+      <div class="chart-wrap">
+        <canvas id="chart" role="img" aria-label="Line chart of daily error rate and p95 latency"></canvas>
+      </div>
+      <p class="muted small" id="chart-note"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Services, worst error rate first</h2>
+      <p class="muted small">For the selected dates. Click a row to filter to that service.</p>
+      <div class="table-wrap">
+        <table id="services-table">
+          <thead>
+            <tr>
+              <th scope="col">Service</th>
+              <th scope="col" class="num">Error rate</th>
+              <th scope="col" class="num">Avg p95</th>
+              <th scope="col" class="num">Requests</th>
+              <th scope="col" class="num">Cost</th>
+              <th scope="col" class="num">Cost / 1M req</th>
+              <th scope="col">Data notes</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <details id="issues">
+        <summary>Data issues handled while loading (<span id="issues-count">…</span>)</summary>
+        <ul id="issues-list"></ul>
+      </details>
+    </section>
+  </main>
+</body>
+</html>
