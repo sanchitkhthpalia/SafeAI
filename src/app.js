@@ -2,7 +2,7 @@
 
 const path = require('node:path');
 const express = require('express');
-const { filterRows, summarize, daily, byService, alerts } = require('./metrics');
+const { filterRows, summarize, daily, byService, alerts, weekOverWeekSummary } = require('./metrics');
 const { isValidDate } = require('./clean');
 
 // Takes already-cleaned data so tests can pass in fixtures.
@@ -39,7 +39,12 @@ function createApp({ rows, issues }) {
   app.get('/api/summary', (req, res) => {
     const filters = readFilters(req, res);
     if (!filters) return;
-    res.json({ filters, ...summarize(filterRows(rows, filters)) });
+    res.json({
+      filters,
+      ...summarize(filterRows(rows, filters)),
+      // Last 7 days vs the 7 before, as of `to` (same windows as /api/alerts).
+      week_over_week: weekOverWeekSummary(filterRows(rows, { service: filters.service }), { asOf: filters.to }),
+    });
   });
 
   app.get('/api/daily', (req, res) => {

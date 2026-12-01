@@ -25,6 +25,7 @@ function summarize(rows) {
     avg_p95_ms: p95s.length ? round(p95s.reduce((a, b) => a + b, 0) / p95s.length, 1) : null,
     p95_days_missing: rows.length - p95s.length,
     total_cost_usd: round(sum(rows, 'cost_usd'), 2),
+    cost_per_million_usd: requests > 0 ? round((sum(rows, 'cost_usd') / requests) * 1e6, 2) : null,
   };
 }
 
@@ -53,7 +54,8 @@ function daily(rows) {
     });
 }
 
-// One summary per service, worst error rate first.
+// One summary per service, worst error rate first. `trend` is the service's
+// daily error rate and p95 (for the table's small trend line).
 function byService(rows) {
   const groups = new Map();
   for (const r of rows) {
@@ -61,76 +63,96 @@ function byService(rows) {
     groups.get(r.service).push(r);
   }
   return [...groups.entries()]
-    .map(([service, group]) => {
-      const s = summarize(group);
-      return {
-        service,
-        ...s,
-        cost_per_million_usd: s.total_requests > 0 ? round((s.total_cost_usd / s.total_requests) * 1e6, 2) : null,
-        flags: [...new Set(group.flatMap((r) => r.flags || []))],
-      };
-    })
+    .map(([service, group]) => ({
+      service,
+      ...summarize(group),
+      flags: [...new Set(group.flatMap((r) => r.flags || []))],
+      trend: daily(group).map((d) => ({ date: d.date, error_rate_pct: d.error_rate_pct, avg_p95_ms: d.avg_p95_ms })),
+    }))
     .sort((a, b) => (b.error_rate_pct ?? -1) - (a.error_rate_pct ?? -1) || a.service.localeCompare(b.service));
 }
 
-// "Is a service getting worse?" Compares the 7 days ending on `asOf` with the
-// 7 days before that, per service.
-//
-// Weekday-aware: traffic is ~40% lower at weekends, so a window with a missing
-// weekday (or a missing p95) would be skewed toward weekend numbers. To avoid
-// that, each day is paired with the same weekday one week earlier, and a pair
-// is used only if both days have data. Error rate is total errors / total
-// requests over the kept pairs; p95 is the mean over pairs where both days
-// have a p95. With complete data this equals a plain week-over-week compare.
-//
-// A service is flagged when a metric rose by more than `threshold` (0.5 = 50%).
-function alerts(rows, { asOf, threshold = 0.5, windowDays = 7, minPairs = 5 } = {}) {
-  const lastDate = rows.reduce((max, r) => (r.date > max ? r.date : max), '');
-  const end = asOf || lastDate;
-  if (!end) {
-    // No data and no date given: nothing to compare.
-    return { as_of: null, window: null, threshold_pct: threshold * 100, alerts: [], checked: [] };
-  }
-  const window = {
+const lastDateOf = (rows) => rows.reduce((max, r) => (r.date > max ? r.date : max), '');
+
+function weekWindows(end, windowDays) {
+  return {
     current: { from: addDays(end, -(windowDays - 1)), to: end },
     previous: { from: addDays(end, -(2 * windowDays - 1)), to: addDays(end, -windowDays) },
   };
-  const byKey = new Map(rows.map((r) => [`${r.date}|${r.service}`, r]));
-  const services = [...new Set(rows.map((r) => r.service))].sort();
+}
 
-  const checked = services.map((service) => {
-    const pairs = [];
+// The 7 days ending on `end` vs the 7 days before, over whatever rows it is
+// given (one service, or all of them).
+//
+// Weekday-aware: traffic is ~40% lower at weekends, so a window with a missing
+// weekday (or a missing p95) would be skewed toward weekend numbers. To avoid
+// that, each service-day is paired with the same service on the same weekday
+// one week earlier, and a pair is used only if both days have data. Error
+// rate and cost per 1M are totals over the kept pairs; p95 is the mean over
+// pairs where both days have a p95. With complete data this equals a plain
+// week-over-week compare.
+//
+// `threshold` (0.5 = 50%) marks error rate or p95 rises as flagged. Cost is
+// reported but never flagged.
+function weekOverWeek(rows, end, { windowDays = 7, minPairs = 5, threshold = 0.5 } = {}) {
+  const byKey = new Map(rows.map((r) => [`${r.date}|${r.service}`, r]));
+  const services = [...new Set(rows.map((r) => r.service))];
+  const pairs = [];
+  for (const service of services) {
     for (let i = 0; i < windowDays; i++) {
       const cur = byKey.get(`${addDays(end, -i)}|${service}`);
       const prev = byKey.get(`${addDays(end, -i - windowDays)}|${service}`);
       if (cur && prev) pairs.push([prev, cur]);
     }
-    const p95Pairs = pairs.filter(([p, c]) => typeof p.p95_ms === 'number' && typeof c.p95_ms === 'number');
+  }
+  const p95Pairs = pairs.filter(([p, c]) => typeof p.p95_ms === 'number' && typeof c.p95_ms === 'number');
+  const daysCompared = new Set(pairs.map(([, c]) => c.date)).size;
+  const enough = daysCompared >= minPairs;
 
-    const metrics = [];
-    if (pairs.length >= minPairs) {
-      const rate = (side) => {
-        const req = pairs.reduce((a, pr) => a + pr[side].requests, 0);
-        return req > 0 ? (pairs.reduce((a, pr) => a + pr[side].errors, 0) / req) * 100 : null;
-      };
-      metrics.push(compare('error_rate_pct', rate(0), rate(1), 3, threshold));
-    }
-    if (p95Pairs.length >= minPairs) {
-      const mean = (side) => p95Pairs.reduce((a, pr) => a + pr[side].p95_ms, 0) / p95Pairs.length;
-      metrics.push(compare('p95_ms', mean(0), mean(1), 1, threshold));
-    }
-    return {
-      service,
-      days_compared: pairs.length,
-      enough_data: pairs.length >= minPairs,
-      metrics,
-      flagged: metrics.some((m) => m.flagged),
-    };
-  });
+  const total = (side, field) => pairs.reduce((a, pr) => a + pr[side][field], 0);
+  const ratio = (side, field, scale) => {
+    const req = total(side, 'requests');
+    return req > 0 ? (total(side, field) / req) * scale : null;
+  };
+  const metrics = [];
+  if (enough) {
+    metrics.push(compare('error_rate_pct', ratio(0, 'errors', 100), ratio(1, 'errors', 100), 3, threshold));
+  }
+  if (new Set(p95Pairs.map(([, c]) => c.date)).size >= minPairs) {
+    const mean = (side) => p95Pairs.reduce((a, pr) => a + pr[side].p95_ms, 0) / p95Pairs.length;
+    metrics.push(compare('p95_ms', mean(0), mean(1), 1, threshold));
+  }
+  if (enough) {
+    metrics.push(compare('cost_per_million_usd', ratio(0, 'cost_usd', 1e6), ratio(1, 'cost_usd', 1e6), 2, null));
+  }
+  return { days_compared: daysCompared, enough_data: enough, metrics, flagged: metrics.some((m) => m.flagged) };
+}
+
+// Week-over-week for a filtered set of rows, as of `asOf` (default: last day).
+function weekOverWeekSummary(rows, { asOf } = {}) {
+  const end = asOf || lastDateOf(rows);
+  if (!end) return { as_of: null, window: null, days_compared: 0, enough_data: false, metrics: [] };
+  const { days_compared, enough_data, metrics } = weekOverWeek(rows, end);
+  return { as_of: end, window: weekWindows(end, 7), days_compared, enough_data, metrics };
+}
+
+// "Is a service getting worse?" Runs weekOverWeek per service and lists the
+// services where error rate or p95 rose by more than `threshold`.
+function alerts(rows, { asOf, threshold = 0.5, windowDays = 7, minPairs = 5 } = {}) {
+  const end = asOf || lastDateOf(rows);
+  if (!end) {
+    // No data and no date given: nothing to compare.
+    return { as_of: null, window: null, threshold_pct: threshold * 100, alerts: [], checked: [] };
+  }
+  const services = [...new Set(rows.map((r) => r.service))].sort();
+  const checked = services.map((service) => ({
+    service,
+    ...weekOverWeek(rows.filter((r) => r.service === service), end, { windowDays, minPairs, threshold }),
+  }));
 
   return {
     as_of: end,
-    window,
+    window: weekWindows(end, windowDays),
     threshold_pct: threshold * 100,
     alerts: checked
       .filter((c) => c.flagged)
@@ -140,6 +162,7 @@ function alerts(rows, { asOf, threshold = 0.5, windowDays = 7, minPairs = 5 } = 
   };
 }
 
+// threshold null = report the change but never flag it.
 function compare(metric, previous, current, dp, threshold) {
   const change = previous > 0 && current != null ? (current - previous) / previous : null;
   return {
@@ -147,7 +170,7 @@ function compare(metric, previous, current, dp, threshold) {
     previous: previous == null ? null : round(previous, dp),
     current: current == null ? null : round(current, dp),
     change_pct: change == null ? null : round(change * 100, 1),
-    flagged: change != null && change > threshold,
+    flagged: threshold != null && change != null && change > threshold,
   };
 }
 
@@ -160,4 +183,4 @@ function addDays(isoDate, n) {
 const sum = (rows, field) => rows.reduce((acc, r) => acc + r[field], 0);
 const round = (n, dp) => Math.round(n * 10 ** dp) / 10 ** dp;
 
-module.exports = { filterRows, summarize, daily, byService, alerts };
+module.exports = { filterRows, summarize, daily, byService, alerts, weekOverWeekSummary };

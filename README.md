@@ -11,25 +11,27 @@ Needs Node.js 20 or later (developed and tested on Node 22).
 ```sh
 npm install   # one dependency: express
 npm start     # http://localhost:3000  (PORT=4000 npm start for another port)
-npm test      # 32 tests, node:test, no extra packages
+npm test      # 36 tests, node:test, no extra packages
 ```
 
-The chart loads Chart.js from a CDN. Offline, everything else still works and the page says the chart couldn't load.
+The charts load Chart.js from a CDN. Offline, everything else still works and the page says the charts couldn't load.
 
 ## What the page shows, and why
 
 The ops lead has ten minutes, so the page goes from "what needs me" to detail:
 
 1. **Banner: services getting worse.** Compares the last 7 days with the 7 before and flags any service whose error rate or p95 latency rose more than 50%. On this data it flags **search**: error rate 0.84% → 2.69%, p95 331 → 1,059 ms. Nothing else moved more than 11%.
-2. **Three numbers for the current filter:**
+2. **Three numbers for the current filter,** each with its week-over-week change (same windows as the banner) and a small daily line:
    - **Error rate** (errors ÷ requests). Rates, not counts, because weekend traffic is ~40% lower and raw error counts dip with it.
    - **Average p95 latency.** The mean of daily p95s, skipping days with no value.
-   - **Total cost, with cost per 1M requests.** Total cost mostly follows traffic. Cost per request shows whether something got more expensive for the same work.
-3. **Daily chart** of error rate and p95.
-4. **Services table, worst error rate first.** Click a row to filter to that service.
+   - **Total cost, with cost per 1M requests.** Total cost mostly follows traffic, so the change shown is cost per 1M requests: did the same work get more expensive?
+3. **Two daily charts, error rate and p95,** with the compared week shaded. They're separate charts rather than one chart with two y-axes, which is hard to read.
+4. **Services table, worst error rate first,** with "vs last week" changes and a small daily error-rate line per service. A search box filters it. Click a row to filter the whole page to that service.
 5. **Data issues handled while loading.** The full cleaning log, so nothing is hidden.
 
-Filters are a service dropdown and a from/to date range. They're kept in the URL, so a view can be bookmarked.
+Filters are a service dropdown, a from/to date range, and presets (last 7 days, last 14, all). They're kept in the URL, so a view can be bookmarked.
+
+Changes are shown with an arrow as well as color: ▲ red is worse, ▼ green is better, → gray is within ±10%. Normal week-to-week noise here is up to about 10%, and coloring it would pull attention away from real problems.
 
 ## The data: what was wrong and what I did
 
@@ -67,9 +69,9 @@ In [`src/metrics.js`](src/metrics.js), `alerts()`:
 | Endpoint | Returns |
 |---|---|
 | `GET /api/services` | Service names and the data's date range |
-| `GET /api/summary?service=&from=&to=` | Totals, error rate, average p95, cost |
+| `GET /api/summary?service=&from=&to=` | Totals, error rate, average p95, cost, and the week-over-week change as of `to` |
 | `GET /api/daily?service=&from=&to=` | One point per day |
-| `GET /api/by-service?from=&to=` | One row per service, worst error rate first |
+| `GET /api/by-service?from=&to=` | One row per service, worst error rate first, with its daily trend |
 | `GET /api/alerts?to=` | The week-over-week check, with the numbers for every service |
 | `GET /api/issues` | The cleaning log |
 
@@ -80,7 +82,7 @@ Bad input (unknown service, impossible date such as 2026-02-30, from after to) g
 ```
 server.js           loads and cleans the data once, starts the server
 src/clean.js        raw rows → { rows, issues }  (pure, no I/O except loadAndClean)
-src/metrics.js      filtering, totals, per-service stats, alerts  (pure)
+src/metrics.js      filtering, totals, per-service stats, week-over-week, alerts  (pure)
 src/app.js          Express routes and input checks
 public/             index.html, app.js, query.js, style.css  (no framework, no build)
 test/               clean, alerts, api, server, query tests
@@ -89,8 +91,8 @@ data/               service-usage.json, unchanged
 
 ## How I checked my work
 
-- **Tests (32).** Each cleaning rule with small hand-made rows, plus an end-to-end test on the real file: 240 rows, 30 per service, the relabel, the cost fix. Also the alert logic (search flagged, ledger not, weekday matching, threshold edges), every endpoint, bad input, and the failure cases below.
-- **Manual checks.** Started it with `npm start`, called each endpoint with curl, and checked the page in a headless browser in several states: all services, search only, a p95 gap, a reversed date range, and each banner state.
+- **Tests (36).** Each cleaning rule with small hand-made rows, plus an end-to-end test on the real file: 240 rows, 30 per service, the relabel, the cost fix. Also the alert logic (search flagged, ledger not, weekday matching, threshold edges), that the KPI changes match the banner's numbers, every endpoint, bad input, and the failure cases below.
+- **Manual checks.** Started it with `npm start`, called each endpoint with curl, and checked the page in a headless browser in several states: all services, search only, a p95 gap, a reversed date range, and each banner state. After the UI changes, I drove the page through a script (search, no-match search, Escape, presets, row click on and off, reversed dates, Reset, the banner link) and checked each result and that the page logged no errors. That script isn't in the repo because it depends on a local browser path.
 - **A self-review pass at the end** found four bugs, now fixed, each with a regression test:
   1. A busy port printed "Dashboard running" and then exited silently. Express 5 passes listen errors to the callback. It now fails with a clear message and exit code 1.
   2. Two different but plausible rows for one service and day (such as a corrected re-send) were **both** dropped, losing the day. Now one is kept and flagged.
@@ -106,9 +108,10 @@ data/               service-usage.json, unchanged
 - **The 50% threshold is relative only.** A service at 0.10% errors going to 0.16% would be flagged.
 - **The all-services p95 is an average of each service's p95,** not a true p95. The page says so under the chart.
 - **The banner follows the "To" date but ignores "From".**
-- **No automated tests for the page itself,** only for the query helper. The page was checked by hand in a headless browser.
+- **No automated tests for the page itself,** only for the query helper. The page was checked in a headless browser, by hand and with a one-off script.
+- **The table's trend lines are scaled per row** (from zero to that service's own maximum). They show shape, not comparable heights; the numbers beside them carry the comparison.
 - **A malformed data file stops startup** with a raw JSON parse error.
-- **Not done:** the text search stretch.
+- **Search covers service names only,** not the data notes or the issues list.
 - **Tests that use the real file** check facts about this dataset on purpose, so they'll need updating if the data changes.
 
 ## One thing I'd change

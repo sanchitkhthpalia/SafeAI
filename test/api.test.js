@@ -68,6 +68,42 @@ test('GET /api/by-service lists every service, worst error rate first', async ()
   assert.ok(body.services.every((s) => s.days === 7));
 });
 
+test('GET /api/summary includes week-over-week, matching the alert numbers', async () => {
+  const { body } = await get('/api/summary?service=search');
+  const wow = body.week_over_week;
+  assert.equal(wow.as_of, '2026-10-30');
+  assert.equal(wow.days_compared, 7);
+  const byMetric = Object.fromEntries(wow.metrics.map((m) => [m.metric, m]));
+  assert.deepEqual([byMetric.error_rate_pct.previous, byMetric.error_rate_pct.current], [0.841, 2.695]);
+  assert.ok(byMetric.p95_ms.change_pct > 200);
+  assert.equal(byMetric.cost_per_million_usd.flagged, false, 'cost is reported, never flagged');
+
+  const alerts = await get('/api/alerts');
+  const searchAlert = alerts.body.alerts.find((a) => a.service === 'search');
+  assert.equal(searchAlert.reasons.find((r) => r.metric === 'error_rate_pct').change_pct, byMetric.error_rate_pct.change_pct);
+});
+
+test('GET /api/summary week-over-week follows ?to= and says when history is too short', async () => {
+  const { body } = await get('/api/summary?to=2026-10-10');
+  assert.equal(body.week_over_week.as_of, '2026-10-10');
+  assert.equal(body.week_over_week.enough_data, false);
+  assert.deepEqual(body.week_over_week.metrics, []);
+});
+
+test('summary and by-service report cost per 1M requests the same way', async () => {
+  const one = (await get('/api/summary?service=ledger')).body;
+  const all = (await get('/api/by-service')).body.services.find((s) => s.service === 'ledger');
+  assert.equal(one.cost_per_million_usd, all.cost_per_million_usd);
+  assert.equal(one.cost_per_million_usd, Math.round((one.total_cost_usd / one.total_requests) * 1e8) / 100);
+});
+
+test('GET /api/by-service includes a daily trend per service for the date range', async () => {
+  const { body } = await get('/api/by-service?from=2026-10-24&to=2026-10-30');
+  const search = body.services.find((s) => s.service === 'search');
+  assert.equal(search.trend.length, 7);
+  assert.deepEqual(search.trend.at(-1), { date: '2026-10-30', error_rate_pct: 3.585, avg_p95_ms: 1389 });
+});
+
 test('GET /api/issues returns the cleaning log, sorted by date', async () => {
   const { body } = await get('/api/issues');
   assert.equal(body.count, body.issues.length);
